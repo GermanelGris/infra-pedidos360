@@ -15,10 +15,10 @@ export AWS_PAGER=""
 # ---------- Variables ----------
 TENANT_ID="bd2636b9-f868-446b-a06f-542bde5b43ae"
 API_CLIENT_ID="9626370e-d9b7-4f84-9a68-444cde77f6da"
-FRONT_ORIGIN="http://localhost:4200"     # agrega la URL de GitHub Pages en CORS más abajo si la usas
+FRONT_ORIGINS='"http://localhost:4200", "https://germanelgris.github.io"'   # local y GitHub Pages (solo el origin)
 KEY_NAME="vockey"                        # par de llaves del Learner Lab (labsuser.pem)
 DB_USER="admin"
-read -r -s -p "Contraseña para la RDS (mín. 8 caracteres): " DB_PASSWORD; echo
+[ -n "${DB_PASSWORD:-}" ] || { read -r -s -p "Contraseña para la RDS (mín. 8 caracteres): " DB_PASSWORD; echo; }
 MY_IP="$(curl -s https://checkip.amazonaws.com)"
 
 # ---------- Paso 9: Security Group + EC2 ----------
@@ -28,10 +28,12 @@ SG_APPS=$(aws ec2 create-security-group --group-name pedidos360-apps-sg \
   --description "Pedidos360 EC2: SSH y BFF" --vpc-id "$VPC_ID" --query GroupId --output text)
 aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" --protocol tcp --port 22   --cidr "$MY_IP/32"
 aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" --protocol tcp --port 8080 --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" \
+  --ip-permissions "IpProtocol=tcp,FromPort=15672,ToPort=15673,IpRanges=[{CidrIp=$MY_IP/32}]"   # Management UI rabbit1/rabbit2
 
 INSTANCE_ID=$(aws ec2 run-instances \
   --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
-  --instance-type t3.small \
+  --instance-type t3.medium \
   --key-name "$KEY_NAME" \
   --security-group-ids "$SG_APPS" \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":20,"VolumeType":"gp3"}}]' \
@@ -73,7 +75,7 @@ echo "RDS endpoint: $DB_HOST"
 # ---------- Paso 13: API Gateway (HTTP API) ----------
 API_ID=$(aws apigatewayv2 create-api --name pedidos360-gateway --protocol-type HTTP \
   --cors-configuration "{
-    \"AllowOrigins\": [\"$FRONT_ORIGIN\"],
+    \"AllowOrigins\": [$FRONT_ORIGINS],
     \"AllowMethods\": [\"GET\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"OPTIONS\"],
     \"AllowHeaders\": [\"authorization\",\"content-type\"],
     \"MaxAge\": 300
