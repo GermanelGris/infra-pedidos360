@@ -15,9 +15,16 @@ Angular (MSAL) ──Bearer JWT──> AWS API Gateway (JWT Authorizer)
                           ├─ ms-pedidos360-notify    :8083 (comandos: aviso, cocina, boleta)
                           ├─ ms-pedidos360-report    :8084 (eventos → KPIs, vía BFF solo Admin)
                           ├─ ms-pedidos360-audit     :8085 (eventos → timeline, vía BFF solo Admin)
-                          └─ ms-pedidos360-mq-admin  :8086 (API REST de colas/exchanges/bindings, vía BFF solo Admin)
+                          ├─ ms-pedidos360-mq-admin  :8086 (API REST de colas/exchanges/bindings, vía BFF solo Admin)
+                          │
+                          ├─ zookeeper + kafka1/2/3 (streaming)  Kafka UI :8089
+                          │    orders  ──> pedidos360.orders.events ──> report (report-sales-analytics)
+                          │    catalog ──> pedidos360.catalog.stock ──> report (report-stock-monitor)
+                          │                                         └─> audit  (audit-catalog-trail)
+                          └─ ms-pedidos360-kafka-admin :8087 (API REST de tópicos, configs y consumer groups, vía BFF solo Admin)
 
-                          Todos los consumidores: ACK/NACK manual, reintentos con cola .retry (TTL) y DLQ.
+                          RabbitMQ: ACK/NACK manual, reintentos con cola .retry (TTL) y DLQ.
+                          Kafka: reintentos con espera exponencial y DLT (<tópico>.DLT).
                                    │
                                    ▼
                           Amazon RDS MySQL
@@ -29,7 +36,10 @@ Angular (MSAL) ──Bearer JWT──> AWS API Gateway (JWT Authorizer)
 |---|---|
 | `apps/compose.yml` | Despliegue en EC2 (bff, orders, catalog, rabbitmq, notify, report, audit, mq-admin) contra Amazon RDS |
 | `apps/.env.example` | Variables requeridas (copiar a `.env`, que no se sube) |
-| `local/compose.yml` | Entorno local completo: MySQL + RabbitMQ + catalog + orders + notify + report + audit + mq-admin + bff |
+| `local/compose.yml` | Entorno local completo: MySQL + RabbitMQ + Kafka + catalog + orders + notify + report + audit + mq-admin + kafka-admin + bff |
+| `kafka/compose.yml` | ZooKeeper + 3 brokers + creación de tópicos + Kafka UI (lo incluye `local/compose.yml`, o se levanta solo) |
+| `kafka/topics.sh` | Crea o actualiza los tópicos con sus parámetros (idempotente) |
+| `kafka/kafka-ops.sh` | Operación por línea de comandos: tópicos, configuración, particiones, consumer groups, lag y offsets |
 | `aws/` | Scripts de creación de la infraestructura y primer despliegue |
 | `.github/workflows/cd.yml` | Aplica `apps/compose.yml` en la EC2 cuando cambia |
 
@@ -44,7 +54,8 @@ pedidos360/
 ├─ ms-pedidos360-notify/
 ├─ ms-pedidos360-report/
 ├─ ms-pedidos360-audit/
-└─ ms-pedidos360-mq-admin/
+├─ ms-pedidos360-mq-admin/
+└─ ms-pedidos360-kafka-admin/
 ```
 
 ## Local
@@ -52,11 +63,75 @@ pedidos360/
 ```bash
 cd local
 docker compose up -d --build              # todo el backend
-docker compose up -d mysql rabbit1 rabbit2   # solo la base y el clúster (servicios desde el IDE)
+docker compose up -d mysql rabbit1 rabbit2 rabbit-policies \
+  zookeeper kafka1 kafka2 kafka3 kafka-init kafka-ui   # solo la infraestructura (servicios desde el IDE)
 ```
 
 - RabbitMQ Management UI: http://localhost:15672 (rabbit1) y http://localhost:15673 (rabbit2), `pedidos360` / `pedidos360`
-- Swagger del administrador: http://localhost:8086/swagger-ui.html
+- Kafka UI: http://localhost:8089 (`KAFKA_UI_PORT` para cambiar el puerto)
+- Swagger de los administradores: http://localhost:8086/swagger-ui.html (RabbitMQ) y http://localhost:8087/swagger-ui.html (Kafka)
+
+## Kafka (streaming)
+
+Kafka **complementa** a RabbitMQ, no lo reemplaza. RabbitMQ sigue llevando el trabajo que se hace una sola vez por mensaje (comandos de aviso, cocina y boleta, y los eventos que alimentan los KPIs y el timeline). Kafka guarda un **historial reproducible** de eventos que varios consumidores leen a su propio ritmo, cada uno con sus offsets, para la analítica en tiempo real.
+
+### Clúster (`kafka/compose.yml`)
+
+| Servicio | Imagen | Puertos (host) | Rol |
+|---|---|---|---|
+| `zookeeper` | `confluentinc/cp-zookeeper:7.5.0` | 2181 | Metadatos del clúster y elección del controller |
+| `kafka1`, `kafka2`, `kafka3` | `confluentinc/cp-kafka:7.5.0` | 9092, 9093, 9094 | Brokers. Listener `INTERNAL` (`kafkaN:29092`) para los contenedores y `EXTERNAL` (`localhost:909N`) para el IDE |
+| `kafka-init` | `confluentinc/cp-kafka:7.5.0` | — | Ejecuta `topics.sh` cuando los 3 brokers están sanos y termina con código 0 |
+| `kafka-ui` | `provectuslabs/kafka-ui:v0.7.2` | 8089 | Administración visual de brokers, tópicos, mensajes y consumer groups |
+
+Parámetros comunes de los brokers: `default.replication.factor=3`, `min.insync.replicas=2`, `__consumer_offsets` con réplica 3, `auto.create.topics.enable=false` (los tópicos se crean siempre con sus parámetros) y retención por defecto de 7 días.
+
+### Tópicos
+
+| Tópico | Particiones | RF | Cleanup | Retención | Key | Productor | Consumer groups |
+|---|---|---|---|---|---|---|---|
+| `pedidos360.orders.events` | 3 | 3 | `delete` | 7 días / 1 GiB por partición | id del pedido | orders | `report-sales-analytics` |
+| `pedidos360.catalog.stock` | 3 | 3 | `compact` | último valor por key | id del producto | catalog | `report-stock-monitor`, `audit-catalog-trail` |
+| `pedidos360.orders.events.DLT` | 3 | 3 | `delete` | 30 días | la del original | report | `report-dlt-monitor` |
+| `pedidos360.catalog.stock.DLT` | 3 | 3 | `delete` | 30 días | la del original | report, audit | `report-dlt-monitor`, `audit-dlt-monitor` |
+
+- **orders.events** es un historial: se borra por antigüedad y permite *replay* (reiniciar los offsets de un grupo para reprocesar). La key mantiene el orden de los eventos de cada pedido.
+- **catalog.stock** es estado: la compactación conserva el último stock de cada producto, así un consumidor nuevo reconstruye el stock vigente leyendo desde el inicio. catalog publica un `SNAPSHOT` de todos los productos al arrancar.
+- `min.insync.replicas=2` con `acks=all` en los productores: una escritura se confirma cuando está en al menos 2 brokers, y el sistema sigue escribiendo si cae uno.
+- Las DLT tienen las mismas particiones que su tópico porque el `DeadLetterPublishingRecoverer` publica en la misma partición.
+- Los tópicos los declaran también los microservicios (`NewTopic` con `TopicBuilder`): el productor su tópico y el consumidor sus DLT, con los mismos parámetros.
+
+### Consumer groups
+
+Cada grupo recibe **todos** los eventos del tópico con sus propios offsets: `report-stock-monitor` y `audit-catalog-trail` leen el mismo tópico para responsabilidades distintas. Dentro de un grupo las particiones se reparten (`concurrency: 3`, un hilo por partición, asignador `CooperativeStickyAssignor`): si se levanta otra instancia del mismo servicio, el grupo se rebalancea y se reparten la carga.
+
+### Errores
+
+| Error | Acción |
+|---|---|
+| JSON ilegible | `ErrorHandlingDeserializer` lo captura; va a la DLT sin reintentos (con los bytes originales) |
+| Payload inválido (Bean Validation sobre el DTO) | A la DLT sin reintentos |
+| Error transitorio (base de datos, bloqueo optimista) | `DefaultErrorHandler`: 3 reintentos con espera exponencial (1 s, 2 s, 4 s) y luego a la DLT |
+
+Los headers de la DLT guardan el tópico, la partición y el offset de origen, el consumer group y la excepción. Un listener de cada servicio los registra en el log. El offset del registro fallido se confirma después de enviarlo a la DLT, así un mensaje malo no detiene la partición.
+
+### Operación por línea de comandos
+
+```bash
+cd local     # o cd kafka
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh topics
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh describe pedidos360.orders.events
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh alter pedidos360.orders.events retention.ms=172800000
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh groups
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh lag report-sales-analytics
+docker compose run --rm kafka-init sh /scripts/kafka-ops.sh reset report-sales-analytics pedidos360.orders.events earliest
+```
+
+`reset` requiere que el grupo esté detenido (`docker compose stop report`).
+
+### EC2
+
+En `apps/compose.yml` los microservicios arrancan con `KAFKA_ENABLED=false`, así funcionan igual que antes sin el clúster. Para activarlo en la EC2 hay que levantar un clúster Kafka y definir `KAFKA_ENABLED=true` y `KAFKA_BOOTSTRAP_SERVERS` en `apps/.env` (con un solo broker se usan `KAFKA_TOPIC_REPLICAS=1` y `KAFKA_TOPIC_MIN_ISR=1`, los valores por defecto de ese archivo).
 
 ## EC2
 

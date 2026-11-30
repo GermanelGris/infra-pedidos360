@@ -1,7 +1,20 @@
-# Entorno local completo (sin AWS): MySQL + RabbitMQ + catalog + orders + notify + report + audit + mq-admin + BFF.
-# Solo MySQL y RabbitMQ (servicios desde el IDE):  docker compose up -d mysql rabbitmq
+# Entorno local completo (sin AWS): MySQL + RabbitMQ + Kafka + catalog + orders + notify + report + audit
+# + mq-admin + kafka-admin + BFF.
+# Solo la infraestructura (servicios desde el IDE):
+#   docker compose up -d mysql rabbit1 rabbit2 rabbit-policies zookeeper kafka1 kafka2 kafka3 kafka-init kafka-ui
 # Todo el backend:                                 docker compose up -d --build
 # RabbitMQ Management UI:                          http://localhost:15672  (pedidos360 / pedidos360)
+# Kafka UI:                                        http://localhost:8089
+
+# ZooKeeper, los 3 brokers, la creación de tópicos y Kafka UI se definen en infra/kafka/compose.yml
+include:
+  - ../kafka/compose.yml
+
+x-kafka-client: &kafka-client
+  KAFKA_ENABLED: "true"
+  KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+  KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-3}
+
 x-rabbit-node: &rabbit-node
   image: rabbitmq:4-management
   environment:
@@ -79,12 +92,15 @@ services:
     build: ../../ms-pedidos360-catalog
     container_name: pedidos360-catalog
     environment:
+      <<: *kafka-client
       DB_HOST: mysql
       DB_USER: root
       DB_PASSWORD: root
     ports:
       - "8082:8082"
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
 
@@ -92,6 +108,7 @@ services:
     build: ../../ms-pedidos360-orders
     container_name: pedidos360-orders
     environment:
+      <<: *kafka-client
       DB_HOST: mysql
       DB_USER: root
       DB_PASSWORD: root
@@ -103,6 +120,8 @@ services:
     ports:
       - "8081:8081"
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       rabbit1:
@@ -138,6 +157,18 @@ services:
       rabbit1:
         condition: service_healthy
 
+  # Administrador de Kafka: tópicos, configuraciones, particiones y consumer groups
+  kafka-admin:
+    build: ../../ms-pedidos360-kafka-admin
+    container_name: pedidos360-kafka-admin
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+    ports:
+      - "8087:8087"     # Swagger UI: http://localhost:8087/swagger-ui.html
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
   bff:
     build: ../../ms-pedidos360-bff
     container_name: pedidos360-bff
@@ -151,6 +182,7 @@ services:
       MQ_ADMIN_URL: http://mq-admin:8086
       REPORT_URL: http://report:8084
       AUDIT_URL: http://audit:8085
+      KAFKA_ADMIN_URL: http://kafka-admin:8087
     ports:
       - "${BFF_PORT:-8080}:8080"   # si el 8080 está ocupado:  BFF_PORT=18080 docker compose up -d
     depends_on:
@@ -159,12 +191,14 @@ services:
       - mq-admin
       - report
       - audit
+      - kafka-admin
 
   # Suscriptores de orders.events (topic): cada uno con su cola, reintentos y DLQ
   report:
     build: ../../ms-pedidos360-report
     container_name: pedidos360-report
     environment:
+      <<: *kafka-client
       DB_HOST: mysql
       DB_USER: root
       DB_PASSWORD: root
@@ -175,6 +209,8 @@ services:
     ports:
       - "8084:8084"     # Swagger UI: http://localhost:8084/swagger-ui.html
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       rabbit1:
@@ -184,6 +220,7 @@ services:
     build: ../../ms-pedidos360-audit
     container_name: pedidos360-audit
     environment:
+      <<: *kafka-client
       DB_HOST: mysql
       DB_USER: root
       DB_PASSWORD: root
@@ -194,6 +231,8 @@ services:
     ports:
       - "8085:8085"     # Swagger UI: http://localhost:8085/swagger-ui.html
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       rabbit1:
