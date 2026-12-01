@@ -30,10 +30,12 @@ aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" --protocol tcp --
 aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" --protocol tcp --port 8080 --cidr 0.0.0.0/0
 aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" \
   --ip-permissions "IpProtocol=tcp,FromPort=15672,ToPort=15673,IpRanges=[{CidrIp=$MY_IP/32}]"   # Management UI rabbit1/rabbit2
+aws ec2 authorize-security-group-ingress --group-id "$SG_APPS" --protocol tcp --port 8089 --cidr "$MY_IP/32"   # Kafka UI
 
+# t3.large (8 GB): los microservicios, el clúster RabbitMQ y Kafka no caben en los 4 GB de una t3.medium
 INSTANCE_ID=$(aws ec2 run-instances \
   --image-id resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
-  --instance-type t3.medium \
+  --instance-type t3.large \
   --key-name "$KEY_NAME" \
   --security-group-ids "$SG_APPS" \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":20,"VolumeType":"gp3"}}]' \

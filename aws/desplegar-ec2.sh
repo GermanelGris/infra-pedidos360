@@ -11,10 +11,10 @@ KEY="${KEY:-../../../labsuser.pem}"   # llave en la carpeta que contiene pedidos
 ssh -i "$KEY" -o StrictHostKeyChecking=accept-new ec2-user@"$EIP" bash -s <<EOF
 set -e
 cd ~/pedidos360
-for r in ms-pedidos360-notify ms-pedidos360-mq-admin ms-pedidos360-report ms-pedidos360-audit; do
+for r in ms-pedidos360-notify ms-pedidos360-mq-admin ms-pedidos360-report ms-pedidos360-audit ms-pedidos360-kafka-admin; do
   [ -d \$r ] || git clone https://github.com/GermanelGris/\$r.git
 done
-for r in ms-pedidos360-bff ms-pedidos360-orders ms-pedidos360-catalog ms-pedidos360-notify ms-pedidos360-mq-admin ms-pedidos360-report ms-pedidos360-audit infra; do
+for r in ms-pedidos360-bff ms-pedidos360-orders ms-pedidos360-catalog ms-pedidos360-notify ms-pedidos360-mq-admin ms-pedidos360-report ms-pedidos360-audit ms-pedidos360-kafka-admin infra; do
   (cd \$r && git pull)
 done
 
@@ -44,6 +44,7 @@ sudo docker compose build notify
 sudo docker compose build mq-admin
 sudo docker compose build report
 sudo docker compose build audit
+sudo docker compose build kafka-admin
 sudo docker compose up -d
 sudo docker compose ps
 sleep 40

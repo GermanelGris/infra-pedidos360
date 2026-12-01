@@ -1,5 +1,15 @@
-# Despliegue en EC2 (ec2-apps). La base de datos es Amazon RDS MySQL; RabbitMQ corre en esta misma EC2.
+# Despliegue en EC2 (ec2-apps). La base de datos es Amazon RDS MySQL; RabbitMQ y Kafka corren en esta misma EC2.
 # Uso:  cp .env.example .env  &&  nano .env  &&  docker compose up -d --build
+# Kafka (streaming): ZooKeeper, 3 brokers, creación de tópicos y Kafka UI (:8089), en esta misma EC2 (t3.large)
+include:
+  - ../kafka/compose.yml
+
+x-kafka-client: &kafka-client
+  KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+  KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+  KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-3}
+  KAFKA_TOPIC_MIN_ISR: ${KAFKA_TOPIC_MIN_ISR:-2}
+
 x-rabbit-node: &rabbit-node
   image: rabbitmq:4-management
   environment:
@@ -29,23 +39,21 @@ services:
       MQ_ADMIN_URL: http://mq-admin:8086
       REPORT_URL: http://report:8084
       AUDIT_URL: http://audit:8085
+      KAFKA_ADMIN_URL: http://kafka-admin:8087
     depends_on:
       - orders
       - catalog
       - mq-admin
       - report
       - audit
+      - kafka-admin
     restart: unless-stopped
 
   orders:
     build: ../../ms-pedidos360-orders
     container_name: pedidos360-orders
     environment:
-      # Kafka corre en infra/local (3 brokers). En la EC2 queda apagado salvo que se levante el clúster
-      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-localhost:9092}
-      KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-1}
-      KAFKA_TOPIC_MIN_ISR: ${KAFKA_TOPIC_MIN_ISR:-1}
+      <<: *kafka-client
       DB_HOST: ${DB_HOST}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
@@ -55,6 +63,8 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       catalog:
         condition: service_started
       rabbit1:
@@ -65,14 +75,13 @@ services:
     build: ../../ms-pedidos360-catalog
     container_name: pedidos360-catalog
     environment:
-      # Kafka corre en infra/local (3 brokers). En la EC2 queda apagado salvo que se levante el clúster
-      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-localhost:9092}
-      KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-1}
-      KAFKA_TOPIC_MIN_ISR: ${KAFKA_TOPIC_MIN_ISR:-1}
+      <<: *kafka-client
       DB_HOST: ${DB_HOST}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   # ---------------- Mensajería: clúster RabbitMQ de dos nodos ----------------
@@ -144,16 +153,23 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Administrador de Kafka: tópicos, configuraciones, particiones y consumer groups (vía BFF /api/kafka/**)
+  kafka-admin:
+    build: ../../ms-pedidos360-kafka-admin
+    container_name: pedidos360-kafka-admin
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29092,kafka3:29092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   # Suscriptores de orders.events (topic): cada uno con su cola, reintentos y DLQ
   report:
     build: ../../ms-pedidos360-report
     container_name: pedidos360-report
     environment:
-      # Kafka corre en infra/local (3 brokers). En la EC2 queda apagado salvo que se levante el clúster
-      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-localhost:9092}
-      KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-1}
-      KAFKA_TOPIC_MIN_ISR: ${KAFKA_TOPIC_MIN_ISR:-1}
+      <<: *kafka-client
       DB_HOST: ${DB_HOST}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
@@ -162,6 +178,8 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       rabbit1:
         condition: service_healthy
     restart: unless-stopped
@@ -170,11 +188,7 @@ services:
     build: ../../ms-pedidos360-audit
     container_name: pedidos360-audit
     environment:
-      # Kafka corre en infra/local (3 brokers). En la EC2 queda apagado salvo que se levante el clúster
-      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-localhost:9092}
-      KAFKA_TOPIC_REPLICAS: ${KAFKA_TOPIC_REPLICAS:-1}
-      KAFKA_TOPIC_MIN_ISR: ${KAFKA_TOPIC_MIN_ISR:-1}
+      <<: *kafka-client
       DB_HOST: ${DB_HOST}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
@@ -183,6 +197,8 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-pedidos360}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-pedidos360}
     depends_on:
+      kafka-init:
+        condition: service_completed_successfully
       rabbit1:
         condition: service_healthy
     restart: unless-stopped

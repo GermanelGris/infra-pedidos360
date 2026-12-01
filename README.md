@@ -131,7 +131,7 @@ docker compose run --rm kafka-init sh /scripts/kafka-ops.sh reset report-sales-a
 
 ### EC2
 
-En `apps/compose.yml` los microservicios arrancan con `KAFKA_ENABLED=false`, así funcionan igual que antes sin el clúster. Para activarlo en la EC2 hay que levantar un clúster Kafka y definir `KAFKA_ENABLED=true` y `KAFKA_BOOTSTRAP_SERVERS` en `apps/.env` (con un solo broker se usan `KAFKA_TOPIC_REPLICAS=1` y `KAFKA_TOPIC_MIN_ISR=1`, los valores por defecto de ese archivo).
+La EC2 es una **t3.large** (8 GB): `apps/compose.yml` incluye `kafka/compose.yml`, así que en la misma instancia corren ZooKeeper, los 3 brokers, `kafka-init`, Kafka UI y `kafka-admin`, y orders, catalog, report y audit arrancan con `KAFKA_ENABLED=true`. Kafka UI (8089) se abre en el Security Group solo para "Mi IP", igual que la Management UI de RabbitMQ. Para volver a apagar Kafka basta con `KAFKA_ENABLED=false` en `apps/.env`.
 
 ## EC2
 
@@ -186,6 +186,7 @@ Se usan policies y no argumentos `x-*` en la declaración porque una policy se c
 | EC2 | 22 | Mi IP |
 | EC2 | 8080 | 0.0.0.0/0 (API Gateway) |
 | EC2 | 15672, 15673 | Mi IP (Management UI de rabbit1 y rabbit2) |
+| EC2 | 8089 | Mi IP (Kafka UI) |
 | RDS | 3306 | Security Group de la EC2 |
 
 ## CI/CD (GitHub Actions)

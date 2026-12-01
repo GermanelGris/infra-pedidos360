@@ -16,6 +16,7 @@ x-kafka-broker: &kafka-broker
     timeout: 10s
     retries: 12
     start_period: 20s
+  restart: unless-stopped        # vuelve solo tras reiniciar Docker o la EC2 (el lab se apaga)
 
 # Iguales en los 3 brokers: replicación por defecto 3 y min.insync.replicas 2 (tolera la caída de un broker
 # sin dejar de aceptar escrituras con acks=all), sin creación automática de tópicos.
@@ -48,6 +49,7 @@ services:
     volumes:
       - zookeeper-data:/var/lib/zookeeper/data
       - zookeeper-log:/var/lib/zookeeper/log
+    restart: unless-stopped
 
   kafka1:
     <<: *kafka-broker
@@ -125,6 +127,7 @@ services:
     depends_on:
       kafka1:
         condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   zookeeper-data:

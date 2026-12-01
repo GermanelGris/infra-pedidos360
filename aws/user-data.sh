@@ -33,5 +33,6 @@ sudo -u ec2-user bash -c '
   git clone https://github.com/GermanelGris/ms-pedidos360-mq-admin.git
   git clone https://github.com/GermanelGris/ms-pedidos360-report.git
   git clone https://github.com/GermanelGris/ms-pedidos360-audit.git
+  git clone https://github.com/GermanelGris/ms-pedidos360-kafka-admin.git
   git clone https://github.com/GermanelGris/infra-pedidos360.git infra
 '
